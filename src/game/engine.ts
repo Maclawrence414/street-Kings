@@ -83,6 +83,7 @@ interface RacerState {
   aiTargetOffset: number;
   aiOffsetTimer: number;
   aiNitroCooldown: number;
+  slipstreamTimer: number;
 }
 
 interface CoinPickup {
@@ -205,6 +206,7 @@ export class StreetKingsEngine {
   private lastCountdownInt = 4;
   private raceStarted = false;
   private raceFinished = false;
+  private postFinishTimer = 0;
   private raceElapsedSec = 0;
   private eliminationTimer = 18;
   private coinRushTimer = 60;
@@ -260,6 +262,7 @@ export class StreetKingsEngine {
     this.lastCountdownInt = 4;
     this.raceStarted = Boolean(config.attractMode);
     this.raceFinished = false;
+    this.postFinishTimer = 0;
     this.paused = false;
     this.raceElapsedSec = 0;
     this.eliminationTimer = 18;
@@ -285,7 +288,7 @@ export class StreetKingsEngine {
       audioEngine.startRaceLoops();
     }
 
-    if (!this.running) {
+    if (!this.running || this.rafId === null) {
       this.running = true;
       this.lastTs = performance.now();
       this.rafId = requestAnimationFrame(this.loop);
@@ -296,8 +299,14 @@ export class StreetKingsEngine {
     this.paused = p;
     if (p) {
       audioEngine.stopContinuousLoops();
-    } else if (this.running && !this.config?.attractMode) {
-      audioEngine.startRaceLoops();
+    } else if (this.running) {
+      if (!this.config?.attractMode) {
+        audioEngine.startRaceLoops();
+      }
+      if (this.rafId === null) {
+        this.lastTs = performance.now();
+        this.rafId = requestAnimationFrame(this.loop);
+      }
     }
   }
 
@@ -372,6 +381,7 @@ export class StreetKingsEngine {
       aiTargetOffset: 0,
       aiOffsetTimer: 1.5,
       aiNitroCooldown: 2,
+      slipstreamTimer: 0,
     });
 
     // AI Opponents
@@ -435,6 +445,7 @@ export class StreetKingsEngine {
         aiTargetOffset: (idx % 2 === 0 ? -1 : 1) * 28,
         aiOffsetTimer: 1 + idx * 0.5,
         aiNitroCooldown: 3 + idx * 0.8,
+        slipstreamTimer: 0,
       });
     });
   }
@@ -636,16 +647,30 @@ export class StreetKingsEngine {
   }
 
   private loop = (ts: number): void => {
-    if (!this.running) return;
+    if (!this.running) {
+      this.rafId = null;
+      return;
+    }
+    if (this.paused) {
+      this.render();
+      this.rafId = null;
+      return;
+    }
     const rawDt = (ts - this.lastTs) / 1000;
     this.lastTs = ts;
     const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
     this.animClock += dt;
 
-    if (!this.paused) {
-      this.update(dt);
-    }
+    this.update(dt);
     this.render();
+
+    if (this.raceFinished) {
+      this.postFinishTimer += Math.min(Math.max(rawDt, 0.001), 0.25);
+      if (this.postFinishTimer >= 0.5) {
+        this.rafId = null;
+        return;
+      }
+    }
     this.rafId = requestAnimationFrame(this.loop);
   };
 
@@ -851,10 +876,33 @@ export class StreetKingsEngine {
     r.angle += steerInput * turnRate * reverseSign * slipFactor * dt;
     r.steerAngle += (steerInput * 0.42 - r.steerAngle) * Math.min(1, dt * 14);
 
-    // Acceleration & braking
+    // Acceleration & braking + slipstream drafting check
+    let drafting = false;
+    if (r.slipstreamTimer > 0) r.slipstreamTimer = Math.max(0, r.slipstreamTimer - dt);
+    if (forwardVel > 180) {
+      for (const other of this.racers) {
+        if (other === r || other.eliminated) continue;
+        const dx = other.x - r.x;
+        const dy = other.y - r.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 45 && dist < 155) {
+          const align = (dx * forwardX + dy * forwardY) / dist;
+          if (align > 0.88) {
+            drafting = true;
+            break;
+          }
+        }
+      }
+    }
+    if (drafting && r.isPlayer && r.slipstreamTimer <= 0) {
+      r.slipstreamTimer = 2.4;
+      this.emitPopup(r.x, r.y, 'SLIPSTREAM!', '#38bdf8');
+    }
+
+    const draftMult = drafting ? (r.driverId === 'dante_rossi' ? 1.12 : 1.08) : 1;
     const nitroAccelBoost = r.nitroActive ? 1.42 + r.nitroPowerStat * 0.0025 : 1;
     const nitroTopBoost = r.nitroActive ? 1.24 + r.nitroPowerStat * 0.0018 : 1;
-    const effectiveTopSpeed = r.topSpeedPx * nitroTopBoost;
+    const effectiveTopSpeed = r.topSpeedPx * nitroTopBoost * draftMult;
 
     if (throttle > 0) {
       const accelCurve = Math.max(0.28, 1 - Math.abs(forwardVel) / (effectiveTopSpeed * 1.12));

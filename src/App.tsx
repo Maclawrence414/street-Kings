@@ -92,6 +92,8 @@ export default function App() {
   rivalRef.current = selectedRivalId;
   const seriesRef = useRef(series);
   seriesRef.current = series;
+  const raceResultRef = useRef(raceResult);
+  raceResultRef.current = raceResult;
 
   // Sync audio configuration
   useEffect(() => {
@@ -348,6 +350,19 @@ export default function App() {
         if (!modalRef.current && (code === 'Enter' || code === 'Space')) {
           e.preventDefault();
           startRaceEvent();
+        }
+        return;
+      }
+
+      if (curScreen === 'gameover' && (code === 'Enter' || code === 'Space')) {
+        e.preventDefault();
+        const curSeries = seriesRef.current;
+        if (curSeries && !raceResultRef.current?.seriesFinished && curSeries.roundIndex < 2) {
+          const nextRound = curSeries.roundIndex + 1;
+          const nextTrack = curSeries.trackIds[nextRound] ?? trackRef.current;
+          startRaceEvent(curSeries.mode, nextTrack, { ...curSeries, roundIndex: nextRound });
+        } else {
+          startRaceEvent(modeRef.current, trackRef.current, null);
         }
         return;
       }
